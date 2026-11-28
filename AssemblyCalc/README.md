@@ -31,10 +31,18 @@ To use the calculator one needs to put the operation and operands as arguments t
 ./build/main DIV 42 7
 ```
 
-## Issues
-* Can not use signed integers.
-* No checking if input operands are valid integers.
-* Not handling overflow/underflow correctly.
+Division is integer division; the remainder is dropped (`DIV 7 2` prints `3`).
+
+## Errors
+On success the result is printed to stdout and the exit status is `0`.
+On failure a message is printed to stderr and the exit status is `1`:
+* Wrong number of arguments or an unknown operator prints the usage line.
+* An operand that is empty, contains anything other than the digits `0`-`9`, or is larger than 18446744073709551615 (the largest 64-bit unsigned integer).
+* An `ADD` or `MUL` result that does not fit in 64 bits.
+* Division by zero.
+
+## Limitations
+* Operands must be non-negative integers. `SUB` can still produce a negative result (`SUB 10 15` prints `-5`).
 
 ## Sources Used
 * [Modern x64 Assembly](https://www.youtube.com/watch?v=rxsBghsrvpI&list=PLKK11Ligqitg9MOX3-0tFT1Rmh3uJp7kA)

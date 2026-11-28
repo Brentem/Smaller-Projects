@@ -1,151 +1,184 @@
 ; NASM (Intel) syntax used -> (destination, source)
 bits 64
+default rel			; Make every [label] memory reference RIP-relative.
 
-%include "src/conversion.asm"
-%include "src/str_cmp.asm"
+; Linux syscall numbers and file descriptors.
+SYS_WRITE	equ	1
+SYS_EXIT	equ	60
+STDOUT		equ	1
+STDERR		equ	2
 
-section .data
+; Output buffer: up to 20 digits (largest u64 is 18446744073709551615),
+; an optional '-' for negative SUB results, and a trailing '\n'.
+NUM_BUF_SIZE	equ	22
+
+section .rodata			; Read-only data.
 add_msg:	db	"ADD", 0
 sub_msg:	db	"SUB", 0
 mul_msg:	db	"MUL", 0
 div_msg:	db	"DIV", 0
 
-char_arr:	db	16 dup (0)
-char_arr_count:	dq	0
-operator_str:	dq	0		; NOTE: This is a pointer to a string.
-operand1_str:	dq	0		; NOTE: This is a pointer to a string.
-operand2_str:	dq	0		; NOTE: This is a pointer to a string.
-result:		dq	0
-operand1:	dq	0
-operand2:	dq	0
+usage_msg:	db	"Usage: main <ADD|SUB|MUL|DIV> <operand1> <operand2>", 10
+usage_len	equ	$ - usage_msg
+invalid_msg:	db	"Error: operands must be non-negative integers that fit in 64 bits.", 10
+invalid_len	equ	$ - invalid_msg
+overflow_msg:	db	"Error: result does not fit in 64 bits.", 10
+overflow_len	equ	$ - overflow_msg
+div_zero_msg:	db	"Error: division by zero.", 10
+div_zero_len	equ	$ - div_zero_msg
+
+section .bss			; Zero-initialised data; takes no space in the binary.
+num_buf:	resb	NUM_BUF_SIZE
 
 section .text
-        global _start
+	global _start
 
+; Register use in _start:
+; r12 - Pointer to the operator string.
+; r13 - operand1
+; r14 - operand2
+; r15 - 1 if the result is negative, otherwise 0.
 _start:
-	pop rax ; Get argc from stack
-	cmp rax, 4 ; If argc != 4 go to exit
-	jne .exit
+	xor r15d, r15d
 
-	pop rbx ; Get arg1 from stack. In our casse this is ./build/main
-	pop rbx ; Get arg2 from stack. ADD, SUB, MUL, DIV
-	pop rcx ; Get arg3 from stack.
-	pop rdx ; Get arg4 from stack.
+	pop rax			; argc
+	cmp rax, 4		; Program name + operator + 2 operands.
+	jne .usage_error
 
-	mov [rel operator_str], rbx
-	mov [rel operand1_str], rcx
-	mov [rel operand2_str], rdx
+	pop rax			; argv[0]: program name (unused).
+	pop r12			; argv[1]: ADD, SUB, MUL or DIV.
 
-	mov rdi, [rel operand1_str]
+	pop rdi			; argv[2]: operand1 string.
 	call convert_str_to_int
-	mov [rel operand1], rax
+	jc .invalid_error
+	mov r13, rax
 
-	mov rdi, [rel operand2_str]
+	pop rdi			; argv[3]: operand2 string.
 	call convert_str_to_int
-	mov [rel operand2], rax
+	jc .invalid_error
+	mov r14, rax
 
-.check_add_operator:
-	; NOTE: The label operator_str references a memory location. In that memory location, the address of the string is stored.
-	; NOTE: Which is why it needs to be dereferenced first to get the address of the string.
-	mov rsi, [rel operator_str]
-
-	; NOTE: The label add_msg references a memory location where a string is stored.
-	; NOTE: Which is why it doesn't need to be dereferenced first.
-	mov rdi, add_msg
+	; NOTE: r12 holds the address of the operator string, so it is passed as is.
+	; NOTE: lea loads the address of add_msg (not the bytes stored there).
+	mov rsi, r12
+	lea rdi, [add_msg]
 	call str_cmp_equal
-	cmp rax, 1
-	je .do_add_operation
+	test eax, eax
+	jnz .do_add
 
-.check_sub_operator:
-	; NOTE: The label operator_str references a memory location. In that memory location, the address of the string is stored.
-	; NOTE: Which is why it needs to be dereferenced first to get the address of the string.
-	mov rsi, [rel operator_str]
-
-	; NOTE: The label sub_msg references a memory location where a string is stored.
-	; NOTE: Which is why it doesn't need to be dereferenced first.
-	mov rdi, sub_msg
+	mov rsi, r12
+	lea rdi, [sub_msg]
 	call str_cmp_equal
-	cmp rax, 1
-	je .do_sub_operation
+	test eax, eax
+	jnz .do_sub
 
-.check_mul_operator:
-	; NOTE: The label operator_str references a memory location. In that memory location, the address of the string is stored.
-	; NOTE: Which is why it needs to be dereferenced first to get the address of the string.
-	mov rsi, [rel operator_str]
-
-	; NOTE: The label mul_msg references a memory location where a string is stored.
-	; NOTE: Which is why it doesn't need to be dereferenced first.
-	mov rdi, mul_msg
+	mov rsi, r12
+	lea rdi, [mul_msg]
 	call str_cmp_equal
-	cmp rax, 1
-	je .do_mul_operation
+	test eax, eax
+	jnz .do_mul
 
-.check_div_operator:
-	; NOTE: The label operator_str references a memory location. In that memory location, the address of the string is stored.
-	; NOTE: Which is why it needs to be dereferenced first to get the address of the string.
-	mov rsi, [rel operator_str]
-
-	; NOTE: The label div_msg references a memory location where a string is stored.
-	; NOTE: Which is why it doesn't need to be dereferenced first.
-	mov rdi, div_msg
+	mov rsi, r12
+	lea rdi, [div_msg]
 	call str_cmp_equal
-	cmp rax, 1
-	je .do_div_operation
+	test eax, eax
+	jnz .do_div
 
-.check_no_valid_operator:
-	jmp .exit
-	
-.do_add_operation:
-	mov rax, [rel operand1]
-	mov rbx, [rel operand2]
-	add rax, rbx
-	mov [rel result], rax
-	jmp .result_to_str
+	jmp .usage_error	; Unknown operator.
 
-.do_sub_operation:
-	mov rax, [rel operand1]
-	mov rbx, [rel operand2]
-	sub rax, rbx
-	mov [rel result], rax
-	jmp .result_to_str
+.do_add:
+	mov rax, r13
+	add rax, r14
+	jc .overflow_error	; CF set: the unsigned sum needs more than 64 bits.
+	jmp .print_result
 
-.do_mul_operation:
-	mov rax, [rel operand1]
-	mov rbx, [rel operand2]
-	mul rbx
-	mov [rel result], rax
-	jmp .result_to_str
+.do_sub:
+	mov rax, r13
+	sub rax, r14
+	jnc .print_result	; CF clear: no borrow, so the result is >= 0.
+	neg rax			; Borrow: print -(operand2 - operand1) instead.
+	mov r15d, 1
+	jmp .print_result
 
-.do_div_operation:
-	mov rax, [rel operand1]
-	mov rbx, [rel operand2]
-	div rbx
-	mov [rel result], rax
-	jmp .result_to_str
+.do_mul:
+	mov rax, r13
+	mul r14			; RDX:RAX = RAX * r14
+	jc .overflow_error	; CF set: the high half (RDX) is non-zero.
+	jmp .print_result
 
-.result_to_str:
-	mov rdi, [rel result]
-	mov rsi, char_arr
-	mov rcx, char_arr_count
-	call convert_int_to_str
+.do_div:
+	test r14, r14
+	jz .div_zero_error	; div by 0 would raise #DE (SIGFPE).
+	mov rax, r13
+	xor edx, edx		; div divides RDX:RAX, so the high half must be 0.
+	div r14			; RAX = quotient, RDX = remainder.
 
-	; Print result with '\n' added to the end.
-	mov rdx, [rel char_arr_count]
-	mov [char_arr + rdx], 0x0A ; Line feed
-	inc rdx
-	mov [rel char_arr_count], rdx
-	call print
+.print_result:
+	; The text is built backwards from the end of num_buf: '\n', digits, optional '-'.
+	lea rsi, [num_buf + NUM_BUF_SIZE - 1]
+	mov byte [rsi], 10	; Line feed in the last byte.
+	mov rdi, rax
+	call convert_int_to_str	; RAX = pointer to the first digit.
 
-.exit:
-        mov rax, 60 ; exit
-        mov rdi, 0
-        syscall
+	test r15d, r15d
+	jz .write_result
+	dec rax
+	mov byte [rax], '-'
 
-; Print function
-; rsi - Coints pointer to character array, which will be used in syscall.
-; rdx - Cointains amount of elements in array, which will be used in syscall.
-print:
-        mov rax, 1 ; write
-        mov rdi, 1 ; stdout
-        syscall
+.write_result:
+	mov rsi, rax
+	lea rdx, [num_buf + NUM_BUF_SIZE]
+	sub rdx, rsi		; Length = end of buffer - start of text.
+	mov edi, STDOUT
+	call write
+	test rax, rax
+	js .write_failed	; Negative return value = -errno.
+
+	xor edi, edi		; Exit status 0: success.
+	jmp exit
+
+.write_failed:
+	mov edi, 1
+	jmp exit
+
+.usage_error:
+	lea rsi, [usage_msg]
+	mov edx, usage_len
+	jmp .error_exit
+
+.invalid_error:
+	lea rsi, [invalid_msg]
+	mov edx, invalid_len
+	jmp .error_exit
+
+.overflow_error:
+	lea rsi, [overflow_msg]
+	mov edx, overflow_len
+	jmp .error_exit
+
+.div_zero_error:
+	lea rsi, [div_zero_msg]
+	mov edx, div_zero_len
+
+.error_exit:
+	mov edi, STDERR
+	call write
+	mov edi, 1		; Exit status 1: failure.
+	jmp exit
+
+; rdi - File descriptor.
+; rsi - Pointer to the bytes to write.
+; rdx - Number of bytes to write.
+; rax - [Return] Number of bytes written, or -errno on failure.
+write:
+	mov eax, SYS_WRITE
+	syscall			; NOTE: syscall clobbers rcx and r11.
 	ret
+
+; rdi - Exit status.
+exit:
+	mov eax, SYS_EXIT
+	syscall
+
+%include "conversion.asm"
+%include "str_cmp.asm"
